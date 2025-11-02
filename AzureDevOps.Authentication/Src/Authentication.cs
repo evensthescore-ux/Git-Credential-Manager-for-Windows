@@ -406,8 +406,51 @@ namespace AzureDevOps.Authentication
             if (targetUri is null)
                 throw new ArgumentNullException(nameof(targetUri));
 
-            return credentials != null
+            bool valid = credentials != null
                 && await Authority.ValidateCredentials(targetUri, credentials);
+
+            // If validation failed, the tenant cache entry for this target may be stale
+            // (for example when an Azure DevOps organisation changes from MSA to AAD).
+            // Remove any cached tenant entry so that subsequent calls will re-detect
+            // the authority from the server instead of using potentially-bad cached data.
+            if (!valid && credentials != null)
+            {
+                try
+                {
+                    string tenantUrl1 = GetTargetUrl(targetUri, false);
+                    string tenantUrl2 = GetTargetUrl(targetUri, true);
+
+                    var cache = await DeserializeTenantCache(Context);
+
+                    bool removed = false;
+
+                    if (cache.Remove(tenantUrl1))
+                    {
+                        Context.Trace.WriteLine($"removed stale tenant cache entry for '{tenantUrl1}'.");
+                        removed = true;
+                    }
+
+                    if (cache.Remove(tenantUrl2))
+                    {
+                        Context.Trace.WriteLine($"removed stale tenant cache entry for '{tenantUrl2}'.");
+                        removed = true;
+                    }
+
+                    if (removed)
+                    {
+                        await SerializeTenantCache(Context, cache);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    // Don't allow cache maintenance to block authentication flows.
+                    System.Diagnostics.Debug.WriteLine(ex);
+                    Context.Trace.WriteLine("failed to purge stale tenant cache entry.");
+                    Context.Trace.WriteException(ex);
+                }
+            }
+
+            return valid;
         }
 
         /// <summary>
